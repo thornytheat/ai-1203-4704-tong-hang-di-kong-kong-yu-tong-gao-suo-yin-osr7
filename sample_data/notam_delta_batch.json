@@ -1,0 +1,34 @@
+{
+  "batch_code": "BATCH-DELTA-002",
+  "issuer": "huadong_ga_atc",
+  "records": [
+    {
+      "notam_id": "A2026-0106",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G31N-121E-L01"
+      ],
+      "lower_m": 0,
+      "upper_m": 1000,
+      "effective_at": "2026-12-03T09:00:00+08:00",
+      "expiry_at": "2026-12-03T15:00:00+08:00",
+      "restriction_type": "PROHIBITED",
+      "summary": "外滩临时空中安保禁飞通告 严禁低空飞行器进入",
+      "slot_rank": 1
+    },
+    {
+      "notam_id": "A2026-0105",
+      "action": "CANCEL",
+      "grid_cells": [
+        "G30N-120E-L02"
+      ],
+      "lower_m": 0,
+      "upper_m": 450,
+      "effective_at": "2026-12-03T02:00:00Z",
+      "expiry_at": "2026-12-03T06:00:00Z",
+      "restriction_type": "DRONE_SWARM",
+      "summary": "电力巡检提前结束撤单",
+      "slot_rank": 4
+    }
+  ]
+}

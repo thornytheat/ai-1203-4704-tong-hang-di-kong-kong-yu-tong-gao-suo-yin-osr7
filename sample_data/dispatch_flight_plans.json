@@ -1,0 +1,27 @@
+[
+  {
+    "flight_plan_id": "FP-GA-901",
+    "dispatcher": "DSP-ZHANG",
+    "corridor_grids": [
+      "G31N-121E-L01",
+      "G31N-121E-L02"
+    ],
+    "cruise_min_m": 200,
+    "cruise_max_m": 700,
+    "window_start": "2026-12-03T02:30:00Z",
+    "window_end": "2026-12-03T05:00:00Z",
+    "keywords": "无人机 限飞 走廊"
+  },
+  {
+    "flight_plan_id": "FP-GA-902",
+    "dispatcher": "DSP-LIN",
+    "corridor_grids": [
+      "G31N-120E-L01"
+    ],
+    "cruise_min_m": 100,
+    "cruise_max_m": 500,
+    "window_start": "2026-12-03T10:00:00+08:00",
+    "window_end": "2026-12-03T13:00:00+08:00",
+    "keywords": "太湖 禁飞"
+  }
+]

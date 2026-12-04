@@ -1,0 +1,11 @@
+{
+  "fusion_rrf_k": 32.0,
+  "channel_mix": {
+    "grid_proximity": 0.44,
+    "term_relevance": 0.31,
+    "altitude_overlap": 0.25
+  },
+  "softmax_scale": 3.2,
+  "exposure_decay": 0.88,
+  "default_top_n": 10
+}

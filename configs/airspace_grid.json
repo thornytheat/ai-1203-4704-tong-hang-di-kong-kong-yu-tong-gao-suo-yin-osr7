@@ -1,0 +1,45 @@
+{
+  "grid_schema_version": "low-alt-v2",
+  "bucket_minutes": 15,
+  "altitude_ceiling_m": 3000,
+  "grid_neighbors": {
+    "G31N-121E-L01": [
+      "G31N-121E-L02",
+      "G31N-120E-L01"
+    ],
+    "G31N-121E-L02": [
+      "G31N-121E-L01",
+      "G31N-121E-L03",
+      "G31N-120E-L02"
+    ],
+    "G31N-121E-L03": [
+      "G31N-121E-L02",
+      "G30N-121E-L03"
+    ],
+    "G31N-120E-L01": [
+      "G31N-121E-L01",
+      "G31N-120E-L02"
+    ],
+    "G31N-120E-L02": [
+      "G31N-120E-L01",
+      "G31N-121E-L02",
+      "G30N-120E-L02"
+    ],
+    "G30N-121E-L03": [
+      "G31N-121E-L03",
+      "G30N-120E-L02"
+    ],
+    "G30N-120E-L02": [
+      "G31N-120E-L02",
+      "G30N-121E-L03"
+    ]
+  },
+  "severity_weights": {
+    "PROHIBITED": 1.0,
+    "RESTRICTED": 0.86,
+    "DRONE_SWARM": 0.78,
+    "HELI_CORRIDOR": 0.72,
+    "WEATHER_SHEAR": 0.65,
+    "ADVISORY": 0.45
+  }
+}

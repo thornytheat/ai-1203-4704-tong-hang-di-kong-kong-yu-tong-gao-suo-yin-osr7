@@ -1,0 +1,19 @@
+services:
+  notam-index-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${NOTAM_LISTEN_PORT:-18323}:18323"
+    environment:
+      NOTAM_BIND_ADDR: "0.0.0.0"
+      NOTAM_LISTEN_PORT: "18323"
+      NOTAM_STATE_DIR: "/srv/notam/state"
+      NOTAM_LEDGER_DB: "/srv/notam/state/notam_ledger.db"
+      NOTAM_CFG_ROOT: "/srv/notam/configs"
+    volumes:
+      - notam_state:/srv/notam/state
+    restart: unless-stopped
+
+volumes:
+  notam_state:

@@ -1,0 +1,54 @@
+{
+  "description": "脏数据与边界测试：Z与+08:00混用、截断字段、起止时间倒挂、空航路零命中",
+  "mixed_and_corrupted_records": [
+    {
+      "notam_id": "A2026-TZ-VALID",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G31N-121E-L02"
+      ],
+      "lower_m": 100,
+      "upper_m": 800,
+      "effective_at": "2026-12-03T12:00:00+08:00",
+      "expiry_at": "2026-12-03T06:00:00Z",
+      "restriction_type": "RESTRICTED",
+      "summary": "跨时区写法一致的有效限飞区"
+    },
+    {
+      "notam_id": "A2026-BAD-TRUNCATED",
+      "action": "UPSERT",
+      "grid_cells": [],
+      "lower_m": 100,
+      "upper_m": 500,
+      "effective_at": "2026-12-03T08:00:00+08:00",
+      "expiry_at": "",
+      "restriction_type": "RESTRICTED",
+      "summary": "截断报文缺失失效时间和网格"
+    },
+    {
+      "notam_id": "A2026-BAD-INVERTED",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G31N-121E-L01"
+      ],
+      "lower_m": 300,
+      "upper_m": 100,
+      "effective_at": "2026-12-03T10:00:00Z",
+      "expiry_at": "2026-12-03T09:00:00Z",
+      "restriction_type": "PROHIBITED",
+      "summary": "高度与时间双倒挂脏通告"
+    }
+  ],
+  "empty_corridor_query": {
+    "flight_plan_id": "FP-GA-EMPTY",
+    "dispatcher": "DSP-EMPTY",
+    "corridor_grids": [
+      "G45N-088E-L09"
+    ],
+    "cruise_min_m": 2500,
+    "cruise_max_m": 2900,
+    "window_start": "2026-12-04T00:00:00Z",
+    "window_end": "2026-12-04T02:00:00Z",
+    "keywords": "荒漠无人区高空测试"
+  }
+}

@@ -1,0 +1,14 @@
+[build-system]
+requires = []
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "airline-notam-index"
+version = "0.1.0"
+description = "Low-altitude general aviation NOTAM incremental index with epoch rollback and corridor search"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+airline-notam-index = "airline_notam_index.console_entry:entrypoint"

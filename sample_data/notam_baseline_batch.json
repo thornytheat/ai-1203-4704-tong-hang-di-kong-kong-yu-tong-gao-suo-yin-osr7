@@ -1,0 +1,79 @@
+{
+  "batch_code": "BATCH-BASE-001",
+  "issuer": "huadong_ga_atc",
+  "records": [
+    {
+      "notam_id": "A2026-0101",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G31N-121E-L01",
+        "G31N-121E-L02"
+      ],
+      "lower_m": 0,
+      "upper_m": 600,
+      "effective_at": "2026-12-03T08:00:00+08:00",
+      "expiry_at": "2026-12-03T12:00:00+08:00",
+      "restriction_type": "RESTRICTED",
+      "summary": "黄浦江沿线无人机测绘临时限飞区 600米以下管制",
+      "slot_rank": 1
+    },
+    {
+      "notam_id": "A2026-0102",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G31N-121E-L02",
+        "G31N-121E-L03"
+      ],
+      "lower_m": 150,
+      "upper_m": 1200,
+      "effective_at": "2026-12-03T04:00:00Z",
+      "expiry_at": "2026-12-03T08:00:00Z",
+      "restriction_type": "HELI_CORRIDOR",
+      "summary": "浦东至舟山医疗救援直升机低空优先走廊",
+      "slot_rank": 3
+    },
+    {
+      "notam_id": "A2026-0103",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G31N-120E-L01",
+        "G31N-120E-L02"
+      ],
+      "lower_m": 0,
+      "upper_m": 900,
+      "effective_at": "2026-12-03T01:00:00Z",
+      "expiry_at": "2026-12-03T09:00:00Z",
+      "restriction_type": "PROHIBITED",
+      "summary": "太湖水上机场试飞禁飞区 禁止通航旋翼机穿越",
+      "slot_rank": 2
+    },
+    {
+      "notam_id": "A2026-0104",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G30N-121E-L03"
+      ],
+      "lower_m": 300,
+      "upper_m": 1500,
+      "effective_at": "2026-12-03T09:30:00+08:00",
+      "expiry_at": "2026-12-03T17:30:00+08:00",
+      "restriction_type": "WEATHER_SHEAR",
+      "summary": "杭州湾海面低空强风切变通告 建议绕飞",
+      "slot_rank": 5
+    },
+    {
+      "notam_id": "A2026-0105",
+      "action": "UPSERT",
+      "grid_cells": [
+        "G30N-120E-L02"
+      ],
+      "lower_m": 0,
+      "upper_m": 450,
+      "effective_at": "2026-12-03T02:00:00Z",
+      "expiry_at": "2026-12-03T06:00:00Z",
+      "restriction_type": "DRONE_SWARM",
+      "summary": "钱塘江跨江电力巡检编队低空作业通告",
+      "slot_rank": 4
+    }
+  ]
+}
