@@ -5,6 +5,31 @@ from __future__ import annotations
 from typing import Any, NamedTuple
 
 
+class FlightSegmentSpec(NamedTuple):
+    """One dispatched route leg (航段) with its own corridor, altitude band, and UTC window."""
+
+    segment_id: str
+    corridor_grids: tuple[str, ...]
+    cruise_min_m: int
+    cruise_max_m: int
+    window_start_s: int
+    window_end_s: int
+    window_start_utc: str
+    window_end_utc: str
+    keywords: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "segment_id": self.segment_id,
+            "corridor_grids": list(self.corridor_grids),
+            "cruise_min_m": self.cruise_min_m,
+            "cruise_max_m": self.cruise_max_m,
+            "window_start_utc": self.window_start_utc,
+            "window_end_utc": self.window_end_utc,
+            "keywords": list(self.keywords),
+        }
+
+
 class FlightCorridorQuery(NamedTuple):
     """Normalized general-aviation flight corridor query with UTC half-open [start, end) window."""
 
@@ -19,9 +44,45 @@ class FlightCorridorQuery(NamedTuple):
     window_end_utc: str
     keywords: tuple[str, ...]
     top_n: int = 10
+    plan_version: int = 1
+    request_id: str = ""
+    segments: tuple[FlightSegmentSpec, ...] = ()
+    evidence_budget: int = 0
 
     def duration_seconds(self) -> int:
         return max(0, self.window_end_s - self.window_start_s)
+
+    def effective_segments(self) -> tuple[FlightSegmentSpec, ...]:
+        """Return declared route legs, or one implicit leg synthesized from plan-level fields."""
+        if self.segments:
+            return self.segments
+        return (
+            FlightSegmentSpec(
+                segment_id="LEG-1",
+                corridor_grids=self.corridor_grids,
+                cruise_min_m=self.cruise_min_m,
+                cruise_max_m=self.cruise_max_m,
+                window_start_s=self.window_start_s,
+                window_end_s=self.window_end_s,
+                window_start_utc=self.window_start_utc,
+                window_end_utc=self.window_end_utc,
+                keywords=self.keywords,
+            ),
+        )
+
+    def segment_view(self, segment: FlightSegmentSpec) -> "FlightCorridorQuery":
+        """Project this query onto one leg so per-leg evaluation reuses the plan-level pipeline."""
+        return self._replace(
+            corridor_grids=segment.corridor_grids,
+            cruise_min_m=segment.cruise_min_m,
+            cruise_max_m=segment.cruise_max_m,
+            window_start_s=segment.window_start_s,
+            window_end_s=segment.window_end_s,
+            window_start_utc=segment.window_start_utc,
+            window_end_utc=segment.window_end_utc,
+            keywords=segment.keywords,
+            segments=(),
+        )
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -34,6 +95,10 @@ class FlightCorridorQuery(NamedTuple):
             "window_end_utc": self.window_end_utc,
             "keywords": list(self.keywords),
             "top_n": self.top_n,
+            "plan_version": self.plan_version,
+            "request_id": self.request_id,
+            "evidence_budget": self.evidence_budget,
+            "segments": [s.as_dict() for s in self.segments],
         }
 
 

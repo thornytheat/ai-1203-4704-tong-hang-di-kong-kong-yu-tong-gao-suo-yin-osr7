@@ -6,14 +6,16 @@ import json
 from typing import Any, Iterable
 
 from .airspace_grid_store import AirspaceGridStore, EpochCommitMeta
-from .corridor_searcher import CorridorSearcher
+from .corridor_searcher import CorridorSearcher, SegmentedCorridorResult
 from .delta_segment_builder import DeltaSegmentBuilder
 from .dispatch_receipt_log import DispatchReceiptLogger, DispatchReceiptRecord
 from .epoch_rollback_ctl import EpochRollbackController, RollbackExecutionReport
+from .notam_ledger import advance_plan_version
 from .notam_parser import parse_notam_batch
 from .runtime_cfg import NotamRuntimeConfig, resolve_runtime_config
 from .window_validity_eval import WindowValidityEvaluator
-from .window_validity_eval.service import build_flight_query
+from .window_validity_eval.contracts import FlightCorridorQuery
+from .window_validity_eval.service import build_flight_query, fingerprint_segments
 
 
 class NotamIndexOrchestrator:
@@ -111,6 +113,62 @@ class NotamIndexOrchestrator:
         )
         return report
 
+    def reassign_plan_segments(
+        self,
+        flight_plan_id: str,
+        new_plan_version: int,
+        issuer: str = "dispatch_api",
+        segment_fingerprint: str = "",
+    ) -> dict[str, Any]:
+        """Register a segment reassignment by monotonically advancing the plan's version.
+
+        A version at or below the registered current one is a late old-version record:
+        equal versions are idempotent no-ops, lower versions raise StalePlanVersionError.
+        """
+        return advance_plan_version(
+            self.cfg.ledger_db,
+            str(flight_plan_id),
+            int(new_plan_version),
+            segment_fingerprint=segment_fingerprint,
+            issuer=issuer,
+        )
+
+    def _advance_plan_registry(self, flight_query: FlightCorridorQuery) -> None:
+        """Bind the query's plan version to the registry before any receipt is signed.
+
+        Unknown plans register at their version; higher versions advance the registry
+        (inline reassignment); a lower version raises StalePlanVersionError so a late
+        old-version record can never be signed into a current receipt.
+        """
+        advance_plan_version(
+            self.cfg.ledger_db,
+            flight_query.flight_plan_id,
+            flight_query.plan_version,
+            segment_fingerprint=fingerprint_segments(flight_query.effective_segments()),
+            issuer=flight_query.dispatcher,
+        )
+
+    def _default_evidence_budget(self) -> int:
+        rank_cfg = self.cfg.ranking_weights
+        return int(
+            rank_cfg.get("default_evidence_budget", rank_cfg.get("default_top_n", 10))
+        )
+
+    def _execute_segmented_search(
+        self,
+        segment: Any,
+        flight_query: FlightCorridorQuery,
+    ) -> SegmentedCorridorResult:
+        """Evaluate each route leg independently, then let retrieval pick receipt evidence."""
+        per_segment: list[tuple[str, Any]] = []
+        for leg in flight_query.effective_segments():
+            leg_view = flight_query.segment_view(leg)
+            window_hits = self.window_eval.evaluate_single(segment, leg_view)
+            leg_result = self.searcher.search_corridor(segment, leg_view, window_hits)
+            per_segment.append((leg.segment_id, leg_result))
+        budget = flight_query.evidence_budget or self._default_evidence_budget()
+        return self.searcher.select_segment_evidence(flight_query, per_segment, budget)
+
     def query_corridor_plan(
         self,
         plan_payload: dict[str, Any],
@@ -121,6 +179,7 @@ class NotamIndexOrchestrator:
             plan_payload,
             default_top_n=int(self.cfg.ranking_weights.get("default_top_n", 10)),
         )
+        self._advance_plan_registry(flight_query)
         bundle = self.grid_store.load_epoch_bundle(epoch_id=epoch_id)
         if bundle is None:
             raise RuntimeError("No active NOTAM epoch available")
@@ -128,8 +187,7 @@ class NotamIndexOrchestrator:
             config_fingerprint=self.cfg.fingerprint(),
             epoch_id=bundle.meta.epoch_id,
         )
-        window_hits = self.window_eval.evaluate_single(segment, flight_query)
-        search_res = self.searcher.search_corridor(segment, flight_query, window_hits)
+        search_res = self._execute_segmented_search(segment, flight_query)
         return self.receipt_log.issue_receipt(flight_query, bundle.meta, search_res)
 
     def query_corridor_batch(
@@ -147,12 +205,11 @@ class NotamIndexOrchestrator:
         )
         default_top_n = int(self.cfg.ranking_weights.get("default_top_n", 10))
         queries = [build_flight_query(p, default_top_n=default_top_n) for p in plan_payloads]
-        batch_eval = self.window_eval.evaluate_batch(segment, queries)
 
         receipts: list[DispatchReceiptRecord] = []
         for q in queries:
-            win_hits = batch_eval.matches_by_plan_id[q.flight_plan_id]
-            res = self.searcher.search_corridor(segment, q, win_hits)
+            self._advance_plan_registry(q)
+            res = self._execute_segmented_search(segment, q)
             receipts.append(self.receipt_log.issue_receipt(q, bundle.meta, res))
         return receipts
 

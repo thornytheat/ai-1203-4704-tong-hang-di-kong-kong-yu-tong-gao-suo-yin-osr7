@@ -11,6 +11,7 @@ from typing import Callable, Sequence
 from .airspace_grid_store import StaleEpochWriteError
 from .dispatch_server import run_http_server
 from .index_orchestrator import NotamIndexOrchestrator
+from .notam_ledger import StalePlanVersionError
 from .runtime_cfg import resolve_runtime_config
 
 
@@ -47,30 +48,67 @@ def _cmd_rollback(args: argparse.Namespace, orch: NotamIndexOrchestrator) -> int
     return 0
 
 
+def _cmd_reassign(args: argparse.Namespace, orch: NotamIndexOrchestrator) -> int:
+    try:
+        registry = orch.reassign_plan_segments(
+            flight_plan_id=args.plan_id,
+            new_plan_version=args.version,
+            issuer=args.issuer,
+        )
+    except StalePlanVersionError as exc:
+        _emit_stdout(
+            {
+                "reassigned": False,
+                "error": "stale_plan_version",
+                "flight_plan_id": exc.flight_plan_id,
+                "plan_version": exc.plan_version,
+                "current_version": exc.current_version,
+            }
+        )
+        return 2
+    _emit_stdout({"reassigned": True, **registry})
+    return 0
+
+
 def _cmd_search(args: argparse.Namespace, orch: NotamIndexOrchestrator) -> int:
-    if args.plan_file:
-        plans = json.loads(Path(args.plan_file).read_text(encoding="utf-8"))
-        if isinstance(plans, list):
-            receipts = orch.query_corridor_batch(plans, epoch_id=args.epoch)
-            _emit_stdout({"count": len(receipts), "receipts": [r.as_dict() for r in receipts]})
+    try:
+        if args.plan_file:
+            plans = json.loads(Path(args.plan_file).read_text(encoding="utf-8"))
+            if isinstance(plans, list):
+                receipts = orch.query_corridor_batch(plans, epoch_id=args.epoch)
+                _emit_stdout({"count": len(receipts), "receipts": [r.as_dict() for r in receipts]})
+                return 0
+            receipt = orch.query_corridor_plan(plans, epoch_id=args.epoch)
+            _emit_stdout(receipt.as_dict())
             return 0
-        receipt = orch.query_corridor_plan(plans, epoch_id=args.epoch)
+
+        plan_doc = {
+            "flight_plan_id": args.plan_id,
+            "dispatcher": args.dispatcher,
+            "corridor_grids": [g.strip() for g in args.grids.split(",") if g.strip()],
+            "cruise_min_m": args.min_alt,
+            "cruise_max_m": args.max_alt,
+            "window_start": args.start,
+            "window_end": args.end,
+            "keywords": args.keywords,
+            "plan_version": args.plan_version,
+            "request_id": args.request_id,
+            "evidence_budget": args.evidence_budget,
+        }
+        receipt = orch.query_corridor_plan(plan_doc, epoch_id=args.epoch)
         _emit_stdout(receipt.as_dict())
         return 0
-
-    plan_doc = {
-        "flight_plan_id": args.plan_id,
-        "dispatcher": args.dispatcher,
-        "corridor_grids": [g.strip() for g in args.grids.split(",") if g.strip()],
-        "cruise_min_m": args.min_alt,
-        "cruise_max_m": args.max_alt,
-        "window_start": args.start,
-        "window_end": args.end,
-        "keywords": args.keywords,
-    }
-    receipt = orch.query_corridor_plan(plan_doc, epoch_id=args.epoch)
-    _emit_stdout(receipt.as_dict())
-    return 0
+    except StalePlanVersionError as exc:
+        _emit_stdout(
+            {
+                "error": "stale_plan_version",
+                "flight_plan_id": exc.flight_plan_id,
+                "plan_version": exc.plan_version,
+                "current_version": exc.current_version,
+                "detail": str(exc),
+            }
+        )
+        return 2
 
 
 def _cmd_dirty_drill(_args: argparse.Namespace, orch: NotamIndexOrchestrator) -> int:
@@ -140,6 +178,7 @@ COMMAND_HANDLERS: dict[str, Callable[[argparse.Namespace, NotamIndexOrchestrator
     "listen": _cmd_listen,
     "publish": _cmd_publish,
     "rollback": _cmd_rollback,
+    "reassign": _cmd_reassign,
     "search": _cmd_search,
     "dirty-drill": _cmd_dirty_drill,
     "receipts": _cmd_receipts,
@@ -171,6 +210,13 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_rb.add_argument("--expected-epoch", type=int, default=None)
     p_rb.add_argument("--issuer", default="cli_dispatcher")
 
+    p_reassign = sub.add_parser(
+        "reassign", help="Register flight plan segment reassignment (monotonic plan version)"
+    )
+    p_reassign.add_argument("--plan-id", required=True)
+    p_reassign.add_argument("--version", type=int, required=True)
+    p_reassign.add_argument("--issuer", default="cli_dispatcher")
+
     p_search = sub.add_parser("search", help="Query NOTAMs for a corridor flight plan")
     p_search.add_argument("--plan-file", default=None)
     p_search.add_argument("--plan-id", default="FP-CLI-001")
@@ -181,6 +227,9 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--start", default="2026-12-03T02:30:00Z")
     p_search.add_argument("--end", default="2026-12-03T05:00:00Z")
     p_search.add_argument("--keywords", default="无人机 限飞")
+    p_search.add_argument("--plan-version", type=int, default=1)
+    p_search.add_argument("--request-id", default="")
+    p_search.add_argument("--evidence-budget", type=int, default=0)
     p_search.add_argument("--epoch", type=int, default=None)
 
     sub.add_parser("dirty-drill", help="Run dirty timezone/truncation/empty-corridor/rollback drill")

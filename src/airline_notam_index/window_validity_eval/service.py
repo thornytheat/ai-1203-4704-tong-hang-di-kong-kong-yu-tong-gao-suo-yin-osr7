@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+import hashlib
+import json
+from typing import Any, Iterable, Sequence
 
 from ..delta_segment_builder.contracts import CompiledIndexSegment
 from ..notam_parser.service import (
@@ -13,6 +15,7 @@ from ..notam_parser.service import (
 from .contracts import (
     BatchWindowEvaluation,
     FlightCorridorQuery,
+    FlightSegmentSpec,
     WindowOverlapMatch,
 )
 
@@ -66,34 +69,159 @@ def enumerate_half_open_buckets(
     return tuple(buckets)
 
 
+def _normalize_keywords(raw_kw: Any) -> tuple[str, ...]:
+    if isinstance(raw_kw, list):
+        kw_text = " ".join(str(x) for x in raw_kw)
+    else:
+        kw_text = str(raw_kw or "")
+    return tuple(tok for tok in tokenize_bulletin_text(kw_text, (), "") if tok)
+
+
+def _normalize_grids(raw_grids: Any) -> tuple[str, ...]:
+    if not isinstance(raw_grids, (list, tuple)):
+        return ()
+    return tuple(
+        dict.fromkeys(str(g).strip().upper() for g in raw_grids if str(g).strip())
+    )
+
+
+def fingerprint_segments(segments: Sequence[FlightSegmentSpec]) -> str:
+    """Compute a deterministic SHA-256 fingerprint over normalized route legs for audit."""
+    blob = json.dumps(
+        [s.as_dict() for s in segments],
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _parse_segment_specs(
+    raw_segments: Any,
+    plan_defaults: dict[str, Any],
+) -> tuple[FlightSegmentSpec, ...]:
+    """Normalize declared route legs, inheriting plan-level window/grids/altitude/keywords."""
+    if not isinstance(raw_segments, (list, tuple)):
+        raise ValueError("'segments' must be a JSON array of route legs")
+    specs: list[FlightSegmentSpec] = []
+    seen_ids: set[str] = set()
+    for idx, raw_leg in enumerate(raw_segments, start=1):
+        if not isinstance(raw_leg, dict):
+            raise ValueError(f"Route leg #{idx} must be a JSON object")
+        segment_id = str(raw_leg.get("segment_id", f"LEG-{idx}")).strip() or f"LEG-{idx}"
+        if segment_id in seen_ids:
+            raise ValueError(f"Duplicate route leg segment_id: {segment_id}")
+        seen_ids.add(segment_id)
+
+        grids = _normalize_grids(raw_leg.get("corridor_grids")) or plan_defaults["grids"]
+        if not grids:
+            raise ValueError(f"Route leg {segment_id} has no corridor grids")
+
+        cruise_min = int(raw_leg.get("cruise_min_m", plan_defaults["cruise_min_m"]))
+        cruise_max = int(raw_leg.get("cruise_max_m", plan_defaults["cruise_max_m"]))
+        if cruise_max <= cruise_min:
+            raise ValueError(
+                f"Route leg {segment_id} invalid altitude range: {cruise_min}..{cruise_max}"
+            )
+
+        leg_start_raw = raw_leg.get("window_start", plan_defaults.get("window_start"))
+        leg_end_raw = raw_leg.get("window_end", plan_defaults.get("window_end"))
+        if leg_start_raw is None or leg_end_raw is None:
+            raise ValueError(f"Route leg {segment_id} missing window_start/window_end")
+        start_s, start_iso = parse_utc_timestamp_seconds(str(leg_start_raw))
+        end_s, end_iso = parse_utc_timestamp_seconds(str(leg_end_raw))
+        if end_s <= start_s:
+            raise ValueError(
+                f"Route leg {segment_id} window must satisfy start < end: {start_iso} >= {end_iso}"
+            )
+
+        keywords = (
+            _normalize_keywords(raw_leg["keywords"])
+            if raw_leg.get("keywords") is not None
+            else plan_defaults["keywords"]
+        )
+        specs.append(
+            FlightSegmentSpec(
+                segment_id=segment_id,
+                corridor_grids=grids,
+                cruise_min_m=cruise_min,
+                cruise_max_m=cruise_max,
+                window_start_s=start_s,
+                window_end_s=end_s,
+                window_start_utc=start_iso,
+                window_end_utc=end_iso,
+                keywords=keywords,
+            )
+        )
+    return tuple(specs)
+
+
 def build_flight_query(raw: dict[str, Any], default_top_n: int = 10) -> FlightCorridorQuery:
     """Normalize incoming flight plan JSON with mixed timezones into a FlightCorridorQuery."""
     plan_id = str(raw.get("flight_plan_id", "FP-UNNAMED")).strip()
     dispatcher = str(raw.get("dispatcher", "DSP-DEFAULT")).strip()
-    raw_grids = raw.get("corridor_grids", [])
-    grids = tuple(
-        dict.fromkeys(str(g).strip().upper() for g in raw_grids if str(g).strip())
-    )
-    cruise_min = int(raw.get("cruise_min_m", 0))
-    cruise_max = int(raw.get("cruise_max_m", 1200))
-    if cruise_max <= cruise_min:
-        raise ValueError(f"Invalid flight altitude range: {cruise_min}..{cruise_max}")
+    plan_version = int(raw.get("plan_version", 1) or 1)
+    if plan_version < 1:
+        raise ValueError(f"plan_version must be >= 1, got {plan_version}")
+    request_id = str(raw.get("request_id", "") or "").strip()
+    evidence_budget = int(raw.get("evidence_budget", 0) or 0)
+    if evidence_budget < 0:
+        raise ValueError(f"evidence_budget must be >= 0, got {evidence_budget}")
 
-    start_s, start_iso = parse_utc_timestamp_seconds(str(raw["window_start"]))
-    end_s, end_iso = parse_utc_timestamp_seconds(str(raw["window_end"]))
-    if end_s <= start_s:
-        raise ValueError(f"Flight window must satisfy start < end: {start_iso} >= {end_iso}")
+    plan_keywords = _normalize_keywords(raw.get("keywords", ""))
+    plan_defaults: dict[str, Any] = {
+        "grids": _normalize_grids(raw.get("corridor_grids", [])),
+        "cruise_min_m": int(raw.get("cruise_min_m", 0)),
+        "cruise_max_m": int(raw.get("cruise_max_m", 1200)),
+        "window_start": raw.get("window_start"),
+        "window_end": raw.get("window_end"),
+        "keywords": plan_keywords,
+    }
 
-    raw_kw = raw.get("keywords", "")
-    if isinstance(raw_kw, list):
-        kw_text = " ".join(str(x) for x in raw_kw)
+    segments: tuple[FlightSegmentSpec, ...] = ()
+    if raw.get("segments") is not None:
+        segments = _parse_segment_specs(raw["segments"], plan_defaults)
+
+    if segments:
+        # Plan-level envelope: explicit plan fields win; otherwise derive from declared legs.
+        grids = plan_defaults["grids"] or tuple(
+            dict.fromkeys(g for seg in segments for g in seg.corridor_grids)
+        )
+        cruise_min = (
+            plan_defaults["cruise_min_m"]
+            if raw.get("cruise_min_m") is not None
+            else min(seg.cruise_min_m for seg in segments)
+        )
+        cruise_max = (
+            plan_defaults["cruise_max_m"]
+            if raw.get("cruise_max_m") is not None
+            else max(seg.cruise_max_m for seg in segments)
+        )
+        if cruise_max <= cruise_min:
+            raise ValueError(f"Invalid flight altitude range: {cruise_min}..{cruise_max}")
+        if raw.get("window_start") is not None and raw.get("window_end") is not None:
+            start_s, start_iso = parse_utc_timestamp_seconds(str(raw["window_start"]))
+            end_s, end_iso = parse_utc_timestamp_seconds(str(raw["window_end"]))
+            if end_s <= start_s:
+                raise ValueError(
+                    f"Flight window must satisfy start < end: {start_iso} >= {end_iso}"
+                )
+        else:
+            start_s = min(seg.window_start_s for seg in segments)
+            end_s = max(seg.window_end_s for seg in segments)
+            start_iso = min(segments, key=lambda s: s.window_start_s).window_start_utc
+            end_iso = max(segments, key=lambda s: s.window_end_s).window_end_utc
     else:
-        kw_text = str(raw_kw)
-    keywords = tuple(
-        tok
-        for tok in tokenize_bulletin_text(kw_text, (), "")
-        if tok
-    )
+        grids = plan_defaults["grids"]
+        cruise_min = plan_defaults["cruise_min_m"]
+        cruise_max = plan_defaults["cruise_max_m"]
+        if cruise_max <= cruise_min:
+            raise ValueError(f"Invalid flight altitude range: {cruise_min}..{cruise_max}")
+        start_s, start_iso = parse_utc_timestamp_seconds(str(raw["window_start"]))
+        end_s, end_iso = parse_utc_timestamp_seconds(str(raw["window_end"]))
+        if end_s <= start_s:
+            raise ValueError(f"Flight window must satisfy start < end: {start_iso} >= {end_iso}")
+
     top_n = max(1, int(raw.get("top_n", default_top_n)))
     return FlightCorridorQuery(
         flight_plan_id=plan_id,
@@ -105,8 +233,12 @@ def build_flight_query(raw: dict[str, Any], default_top_n: int = 10) -> FlightCo
         window_end_s=end_s,
         window_start_utc=start_iso,
         window_end_utc=end_iso,
-        keywords=keywords,
+        keywords=plan_keywords,
         top_n=top_n,
+        plan_version=plan_version,
+        request_id=request_id,
+        segments=segments,
+        evidence_budget=evidence_budget,
     )
 
 

@@ -12,6 +12,7 @@ from .airspace_grid_store import StaleEpochWriteError
 from .delta_segment_builder import SegmentChainCycleError
 from .epoch_rollback_ctl import RollbackTargetError
 from .index_orchestrator import NotamIndexOrchestrator
+from .notam_ledger import StalePlanVersionError
 
 RouteCallable = Callable[[NotamIndexOrchestrator, dict[str, Any], dict[str, list[str]]], tuple[int, dict[str, Any]]]
 
@@ -21,6 +22,7 @@ ROUTE_CATALOG = (
     ("GET", "/api/v1/epochs", "List committed NOTAM index epochs and rollback history"),
     ("POST", "/api/v1/notams/publish", "Ingest incremental NOTAM batch with optimistic epoch lock"),
     ("POST", "/api/v1/epochs/rollback", "Revert faulty batch or restore prior epoch into new epoch"),
+    ("POST", "/api/v1/plans/reassign", "Register flight plan segment reassignment (monotonic version)"),
     ("POST", "/api/v1/corridors/search", "Search active NOTAMs for one low-altitude flight plan"),
     ("POST", "/api/v1/corridors/batch", "Batch-invariant corridor search across multiple plans"),
     ("GET", "/api/v1/receipts", "List recent flight dispatch receipts"),
@@ -61,6 +63,16 @@ def _handle_rollback(orch: NotamIndexOrchestrator, body: dict[str, Any], _qs: di
     return int(HTTPStatus.CREATED), report.as_dict()
 
 
+def _handle_plan_reassign(orch: NotamIndexOrchestrator, body: dict[str, Any], _qs: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
+    registry = orch.reassign_plan_segments(
+        flight_plan_id=str(body["flight_plan_id"]),
+        new_plan_version=int(body["new_plan_version"]),
+        issuer=str(body.get("issuer", "dispatch_api")),
+        segment_fingerprint=str(body.get("segment_fingerprint", "")),
+    )
+    return int(HTTPStatus.OK), registry
+
+
 def _handle_corridor_search(orch: NotamIndexOrchestrator, body: dict[str, Any], _qs: dict[str, list[str]]) -> tuple[int, dict[str, Any]]:
     epoch_override = int(body["epoch_id"]) if body.get("epoch_id") is not None else None
     receipt = orch.query_corridor_plan(body, epoch_id=epoch_override)
@@ -98,6 +110,7 @@ DISPATCH_TABLE: dict[tuple[str, str], RouteCallable] = {
     ("GET", "/api/v1/receipts"): _handle_list_receipts,
     ("POST", "/api/v1/notams/publish"): _handle_publish_notams,
     ("POST", "/api/v1/epochs/rollback"): _handle_rollback,
+    ("POST", "/api/v1/plans/reassign"): _handle_plan_reassign,
     ("POST", "/api/v1/corridors/search"): _handle_corridor_search,
     ("POST", "/api/v1/corridors/batch"): _handle_corridor_batch,
     ("POST", "/api/v1/receipts/archive"): _handle_archive_receipts,
@@ -169,6 +182,17 @@ class NotamDispatchHandler(BaseHTTPRequestHandler):
                     "error": "stale_epoch_conflict",
                     "expected_epoch": exc.expected_epoch,
                     "head_epoch": exc.head_epoch,
+                    "detail": str(exc),
+                },
+            )
+        except StalePlanVersionError as exc:
+            self._emit(
+                int(HTTPStatus.CONFLICT),
+                {
+                    "error": "stale_plan_version",
+                    "flight_plan_id": exc.flight_plan_id,
+                    "plan_version": exc.plan_version,
+                    "current_version": exc.current_version,
                     "detail": str(exc),
                 },
             )

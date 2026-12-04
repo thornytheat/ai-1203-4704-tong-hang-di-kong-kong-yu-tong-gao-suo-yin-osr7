@@ -27,3 +27,10 @@
    - `softmax_stable(x)_i = exp(x_i - logsumexp_stable(x))`；
    - 在 `±500` 极端 Logits 下零 `NaN`/`Inf`，与 50 位精度 `Decimal` 参考值最大绝对误差 `< 1e-6`。
 5. **空结果与失衡安全语义**：当有效时间窗或空间/词项通道无命中时，返回 `status_code = "EMPTY_RESULT"` 与诊断码；离线评估函数 `evaluate_retrieval_metrics_safe` 对零正样本或零命中返回明确状态码及 `None`/`0.0`，杜绝 `0/0` 异常。
+
+## 4. 航段化签派回执、版本单调与证据预算
+
+1. **按航段出据**：飞行计划可携带 `segments` 航段数组（每段独立 `corridor_grids` / 高度层 / 半开时间窗 / 关键词，缺省继承计划级字段）；未声明时由计划级字段合成单一隐式航段 `LEG-1`。每个航段独立执行有效窗判定与多路检索（保持 TRAP-53 批不变性），全部航段判定写入同一份签派回执的 `segment_verdicts`。
+2. **计划版本单调登记**：`flight_plan_registry` 按 `flight_plan_id` 登记当前航路版本。首次查询自动登记；更高版本（航段改派 `POST /api/v1/plans/reassign` 或查询内联携带）单调推进；等版本为幂等空操作；**更低版本是迟到的旧版航路记录**，抛出 `StalePlanVersionError`（HTTP `409 stale_plan_version`），即使检索已命中通告也绝不签成现行回执、不落账。过期检查先于回执签发，且优先于幂等重放。
+3. **同版请求幂等**：携带 `request_id` 的签派请求以 `(flight_plan_id, plan_version, request_id)` 为幂等键（部分唯一索引约束）。超时重试命中既有记录时返回**首次回执**并标记 `idempotent_replay = true`，不重复落账；无 `request_id` 的请求保持逐次新签。
+4. **值班证据预算与航段覆盖**：`evidence_budget`（缺省取 `default_evidence_budget` 配置）限制每份回执列出的通告条数。检索侧 `select_segment_evidence` 先做航段集合覆盖——每条约选通告最大化新覆盖的禁飞航段数（同分按融合分与通告号字典序定序，一条通告可同时说明多个航段且只占一个预算名额），剩余名额再按全局相关度补充。预算不足时，未被覆盖的禁飞航段列入 `segments_missing_evidence`，回执状态为 `EVIDENCE_INCOMPLETE`（诊断码 `EVIDENCE_BUDGET_EXHAUSTED`），**绝不报成 `EMPTY_RESULT` 无禁飞**；仅当全部航段均无命中时才为 `EMPTY_RESULT`。

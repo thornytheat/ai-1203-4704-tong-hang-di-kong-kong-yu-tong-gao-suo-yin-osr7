@@ -16,6 +16,7 @@
 | M5 航路多路检索与稳定评分 | 融合网格/词项/高度三路信号、计算稳定 Softmax 并安全处理空命中 | `POST /api/v1/corridors/search` | `src/airline_notam_index/corridor_searcher/contracts.py` `src/airline_notam_index/corridor_searcher/service.py` | `tests/test_corridor_searcher.py` |
 | M6 有效时间窗批不变评估 | 按半开区间判定航段与通告重叠并确保单条与拼批结果完全一致 | `POST /api/v1/corridors/batch` | `src/airline_notam_index/window_validity_eval/contracts.py` `src/airline_notam_index/window_validity_eval/service.py` | `tests/test_window_validity_eval.py` |
 | M7 签派回执账本与归档 | 持久化生效世代、撤单回滚来源与命中清单并原子导出 JSON 归档 | `POST /api/v1/receipts/archive` | `src/airline_notam_index/dispatch_receipt_log/contracts.py` `src/airline_notam_index/dispatch_receipt_log/service.py` | `tests/test_dispatch_receipt_log.py` |
+| M8 航段化回执与值班证据选择 | 按航段出禁飞判定、计划版本单调登记防旧版签单、同版请求幂等、预算内航段覆盖选证据并标记缺依据航段 | `POST /api/v1/plans/reassign` `POST /api/v1/corridors/search` | `src/airline_notam_index/corridor_searcher/service.py` `src/airline_notam_index/notam_ledger.py` `src/airline_notam_index/index_orchestrator.py` | `tests/test_segmented_dispatch.py` |
 
 ## 陷阱登记
 
@@ -29,6 +30,9 @@
 | TRAP-50 | 网格邻近分、词项 IDF 分与高度重叠率直接相加且未做曝光纠偏 | 量纲较大通道垄断排序，历史低曝光航路告警被压制 | 转为并列感知秩与 `[0, 1]` 分位数融合并叠加曝光去偏，单路放大 500 倍排序不变 | `src/airline_notam_index/corridor_searcher/service.py:195` | `tests/test_corridor_searcher.py::TestCorridorSearcher::test_trap50_channel_scaling_invariance_in_corridor_fusion` |
 | TRAP-43 | 无人空域无命中通告或离线评估集出现零正样本 | 计算 Precision/Recall/PR-AUC/F1 出现 `0/0` 崩溃或给出虚假高分 | 返回 `EMPTY_RESULT` / `NO_POSITIVE_LABELS` 显式状态码、空集计数与安全指标值 | `src/airline_notam_index/corridor_searcher/service.py:41` | `tests/test_corridor_searcher.py::TestCorridorSearcher::test_trap43_empty_corridor_and_zero_positive_metrics_do_not_divide_by_zero` |
 | TRAP-53 | 短航段与长航段飞行计划拼批查询时有效重叠分发生漂移 | 批内共享统计量导致同航线在 `batch=1` 与 `batch=N` 下结果不一致 | `evaluate_batch` 逐计划隔离计算，单条与拼批命中顺序及重叠率误差 `<1e-9` | `src/airline_notam_index/window_validity_eval/service.py:169` | `tests/test_window_validity_eval.py::TestWindowValidityEval::test_trap53_batch1_equals_mixed_duration_batch_evaluation` |
+| TRAP-61 | 航段改派后旧版航路记录迟到，仍按旧航段查出通告并签发回执 | 旧版回执覆盖现行结论，签派员拿到已作废航段的禁飞依据 | `flight_plan_registry` 单调登记当前版本，低版本查询/改派抛 `StalePlanVersionError`（HTTP 409），先于回执签发且不落账 | `src/airline_notam_index/notam_ledger.py` `src/airline_notam_index/index_orchestrator.py` | `tests/test_segmented_dispatch.py::TestSegmentedDispatchOrchestrator::test_stale_plan_version_after_reassignment_is_rejected_and_not_persisted` |
+| TRAP-62 | 同版签派请求超时重试，服务端重复落账生成多份回执 | 账本膨胀且同一架次出现多份互相矛盾的回执号 | 以 `(flight_plan_id, plan_version, request_id)` 幂等键查重，命中即回放首次回执并标 `idempotent_replay`，部分唯一索引兜底并发 | `src/airline_notam_index/notam_ledger.py` `src/airline_notam_index/dispatch_receipt_log/service.py` | `tests/test_segmented_dispatch.py::TestSegmentedDispatchOrchestrator::test_timeout_retry_returns_first_receipt_without_duplicate_row` |
+| TRAP-63 | 值班席核对条数有限，高相关度通告挤在同一航段 | 全局 Top-N 把预算耗在单一航段，别段禁飞依据漏出回执且被误读为无禁飞 | 检索侧先贪心集合覆盖每个禁飞航段（共享通告只占一席），剩余名额按相关度补；列不全时标 `segments_missing_evidence` 并置 `EVIDENCE_INCOMPLETE` | `src/airline_notam_index/corridor_searcher/service.py` | `tests/test_segmented_dispatch.py::TestSegmentEvidenceSelection::test_clustered_relevance_does_not_starve_other_legs` |
 
 ## 对账与不变量规则
 
@@ -36,6 +40,9 @@
 - 数值精度不变量：`±500` 极端 Logits 经 `logsumexp_stable` 与 `softmax_stable` 计算无 `NaN`/`Inf`，概率和等于 `1.0` 且与 50 位 `Decimal` 基线误差 `<1e-6`。
 - 批不变性：`evaluate_single` 与 `evaluate_batch` 在混长短航线输入下得分误差 `<1e-9`。
 - 原子导出不变量：签派回执归档通过 `os.replace` 写入并附带 `sha256_digest`，导出目录无残留 `.tmp` 文件。
+- 计划版本单调不变量：`flight_plan_registry.current_version` 只增不降；低于当前版本的查询与改派一律 409 且不产生新回执行。
+- 回执幂等不变量：同一 `(flight_plan_id, plan_version, request_id)` 在账本中至多一行；重试返回的 `receipt_id` 与 `issued_utc` 恒等于首次回执。
+- 证据覆盖不变量：预算充足时每个 `NO_FLY` 航段至少有一条回执通告作为依据；预算不足时缺失航段必出现在 `segments_missing_evidence` 且状态为 `EVIDENCE_INCOMPLETE`，永不在有禁飞航段时输出 `EMPTY_RESULT`。
 
 ## 已知不覆盖
 

@@ -28,6 +28,19 @@ class EpochConflictError(RuntimeError):
         )
 
 
+class StalePlanVersionError(RuntimeError):
+    """Raised when a dispatch request carries a plan version older than the registered current one."""
+
+    def __init__(self, flight_plan_id: str, plan_version: int, current_version: int) -> None:
+        self.flight_plan_id = flight_plan_id
+        self.plan_version = plan_version
+        self.current_version = current_version
+        super().__init__(
+            f"Stale plan version for {flight_plan_id}: "
+            f"request_version={plan_version}, current_version={current_version}"
+        )
+
+
 def ledger_lock_for(db_file: Path) -> threading.RLock:
     """Return process-level reentrant lock keyed by canonical SQLite file path."""
     key = str(db_file.resolve())
@@ -110,11 +123,42 @@ def bootstrap_ledger_schema(db_file: str | Path) -> None:
                     hit_count INTEGER NOT NULL,
                     rollback_origin TEXT NOT NULL,
                     receipt_json TEXT NOT NULL,
-                    issued_utc TEXT NOT NULL
+                    issued_utc TEXT NOT NULL,
+                    plan_version INTEGER NOT NULL DEFAULT 1,
+                    request_id TEXT NOT NULL DEFAULT ''
+                );
+
+                CREATE TABLE IF NOT EXISTS flight_plan_registry (
+                    flight_plan_id TEXT PRIMARY KEY,
+                    current_version INTEGER NOT NULL,
+                    segment_fingerprint TEXT NOT NULL DEFAULT '',
+                    issuer TEXT NOT NULL DEFAULT '',
+                    updated_utc TEXT NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_snapshot_epoch ON epoch_active_snapshot(epoch_id);
                 CREATE INDEX IF NOT EXISTS idx_receipt_issued ON dispatch_receipts(issued_utc DESC);
+                """
+            )
+            # Legacy databases created before plan versioning: add missing columns in place.
+            receipt_cols = {
+                str(r["name"]) for r in conn.execute("PRAGMA table_info(dispatch_receipts)")
+            }
+            if "plan_version" not in receipt_cols:
+                conn.execute(
+                    "ALTER TABLE dispatch_receipts ADD COLUMN plan_version INTEGER NOT NULL DEFAULT 1;"
+                )
+            if "request_id" not in receipt_cols:
+                conn.execute(
+                    "ALTER TABLE dispatch_receipts ADD COLUMN request_id TEXT NOT NULL DEFAULT '';"
+                )
+            # Idempotency guard: one persisted receipt per (plan, version, request_id).
+            # Rows without a request_id (legacy fire-and-forget queries) are excluded.
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_receipt_idempotent_key
+                ON dispatch_receipts(flight_plan_id, plan_version, request_id)
+                WHERE request_id <> '';
                 """
             )
         finally:
@@ -310,8 +354,9 @@ def persist_receipt_row(db_file: str | Path, row: dict[str, Any]) -> None:
                 """
                 INSERT OR REPLACE INTO dispatch_receipts (
                     receipt_id, flight_plan_id, dispatcher, active_epoch,
-                    status_code, hit_count, rollback_origin, receipt_json, issued_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    status_code, hit_count, rollback_origin, receipt_json, issued_utc,
+                    plan_version, request_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
                     row["receipt_id"],
@@ -323,6 +368,8 @@ def persist_receipt_row(db_file: str | Path, row: dict[str, Any]) -> None:
                     row["rollback_origin"],
                     json.dumps(row["payload"], ensure_ascii=False),
                     row["issued_utc"],
+                    int(row.get("plan_version", 1)),
+                    str(row.get("request_id", "")),
                 ),
             )
             conn.execute("COMMIT;")
@@ -332,6 +379,183 @@ def persist_receipt_row(db_file: str | Path, row: dict[str, Any]) -> None:
             raise
         finally:
             conn.close()
+
+
+def persist_receipt_row_idempotent(
+    db_file: str | Path,
+    row: dict[str, Any],
+) -> tuple[bool, dict[str, Any] | None]:
+    """Insert a receipt row, deduplicating on (flight_plan_id, plan_version, request_id).
+
+    Returns (True, None) when the row was persisted. When a receipt already exists for
+    the same idempotency key (a timeout retry of the same dispatch request), no new row
+    is written and the first persisted receipt payload is returned as (False, payload).
+    Requests without request_id are always persisted as fresh rows.
+    """
+    request_id = str(row.get("request_id", ""))
+    if not request_id:
+        persist_receipt_row(db_file, row)
+        return True, None
+
+    path = Path(db_file)
+    with ledger_lock_for(path):
+        conn = open_wal_connection(path)
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            existing = conn.execute(
+                """
+                SELECT receipt_json FROM dispatch_receipts
+                WHERE flight_plan_id = ? AND plan_version = ? AND request_id = ?;
+                """,
+                (row["flight_plan_id"], int(row.get("plan_version", 1)), request_id),
+            ).fetchone()
+            if existing is not None:
+                conn.execute("ROLLBACK;")
+                return False, json.loads(str(existing["receipt_json"]))
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO dispatch_receipts (
+                        receipt_id, flight_plan_id, dispatcher, active_epoch,
+                        status_code, hit_count, rollback_origin, receipt_json, issued_utc,
+                        plan_version, request_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """,
+                    (
+                        row["receipt_id"],
+                        row["flight_plan_id"],
+                        row["dispatcher"],
+                        int(row["active_epoch"]),
+                        row["status_code"],
+                        int(row["hit_count"]),
+                        row["rollback_origin"],
+                        json.dumps(row["payload"], ensure_ascii=False),
+                        row["issued_utc"],
+                        int(row.get("plan_version", 1)),
+                        request_id,
+                    ),
+                )
+            except sqlite3.IntegrityError:
+                # Lost a cross-process race on the idempotency key: replay the winner's receipt.
+                conn.execute("ROLLBACK;")
+                conn.execute("BEGIN;")
+                winner = conn.execute(
+                    """
+                    SELECT receipt_json FROM dispatch_receipts
+                    WHERE flight_plan_id = ? AND plan_version = ? AND request_id = ?;
+                    """,
+                    (row["flight_plan_id"], int(row.get("plan_version", 1)), request_id),
+                ).fetchone()
+                conn.execute("COMMIT;")
+                if winner is not None:
+                    return False, json.loads(str(winner["receipt_json"]))
+                raise
+            conn.execute("COMMIT;")
+            return True, None
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.close()
+
+
+def advance_plan_version(
+    db_file: str | Path,
+    flight_plan_id: str,
+    new_version: int,
+    segment_fingerprint: str = "",
+    issuer: str = "",
+) -> dict[str, Any]:
+    """Register or monotonically advance the current dispatched version of a flight plan.
+
+    First sight of a plan registers its version; a higher version (segment reassignment)
+    advances the registry; an equal version is an idempotent no-op; a lower version is a
+    late old-version record and raises StalePlanVersionError so it can never be signed
+    into a current receipt.
+    """
+    path = Path(db_file)
+    plan_id = str(flight_plan_id)
+    version = int(new_version)
+    with ledger_lock_for(path):
+        conn = open_wal_connection(path)
+        try:
+            conn.execute("BEGIN IMMEDIATE;")
+            row = conn.execute(
+                "SELECT * FROM flight_plan_registry WHERE flight_plan_id = ?;",
+                (plan_id,),
+            ).fetchone()
+            now = now_utc_iso()
+            if row is None:
+                conn.execute(
+                    """
+                    INSERT INTO flight_plan_registry (
+                        flight_plan_id, current_version, segment_fingerprint, issuer, updated_utc
+                    ) VALUES (?, ?, ?, ?, ?);
+                    """,
+                    (plan_id, version, segment_fingerprint, issuer, now),
+                )
+                conn.execute("COMMIT;")
+                return {
+                    "flight_plan_id": plan_id,
+                    "previous_version": 0,
+                    "current_version": version,
+                    "segment_fingerprint": segment_fingerprint,
+                    "issuer": issuer,
+                    "updated_utc": now,
+                    "unchanged": False,
+                }
+            current = int(row["current_version"])
+            if version < current:
+                conn.execute("ROLLBACK;")
+                raise StalePlanVersionError(plan_id, version, current)
+            if version == current:
+                conn.execute("COMMIT;")
+                return {
+                    "flight_plan_id": plan_id,
+                    "previous_version": current,
+                    "current_version": current,
+                    "segment_fingerprint": str(row["segment_fingerprint"]),
+                    "issuer": str(row["issuer"]),
+                    "updated_utc": str(row["updated_utc"]),
+                    "unchanged": True,
+                }
+            conn.execute(
+                """
+                UPDATE flight_plan_registry
+                SET current_version = ?, segment_fingerprint = ?, issuer = ?, updated_utc = ?
+                WHERE flight_plan_id = ?;
+                """,
+                (version, segment_fingerprint, issuer, now, plan_id),
+            )
+            conn.execute("COMMIT;")
+            return {
+                "flight_plan_id": plan_id,
+                "previous_version": current,
+                "current_version": version,
+                "segment_fingerprint": segment_fingerprint,
+                "issuer": issuer,
+                "updated_utc": now,
+                "unchanged": False,
+            }
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.close()
+
+
+def fetch_plan_registry(db_file: str | Path, flight_plan_id: str) -> dict[str, Any] | None:
+    conn = open_wal_connection(db_file)
+    try:
+        row = conn.execute(
+            "SELECT * FROM flight_plan_registry WHERE flight_plan_id = ?;",
+            (str(flight_plan_id),),
+        ).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        conn.close()
 
 
 def query_receipt_by_id(db_file: str | Path, receipt_id: str) -> dict[str, Any] | None:

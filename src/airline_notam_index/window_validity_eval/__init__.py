@@ -3,6 +3,7 @@
 from .contracts import (
     BatchWindowEvaluation,
     FlightCorridorQuery,
+    FlightSegmentSpec,
     WindowOverlapMatch,
 )
 from .service import (
@@ -13,6 +14,7 @@ from .service import (
 __all__ = [
     "BatchWindowEvaluation",
     "FlightCorridorQuery",
+    "FlightSegmentSpec",
     "WindowOverlapMatch",
     "WindowValidityEvaluator",
     "evaluate_half_open_overlap",

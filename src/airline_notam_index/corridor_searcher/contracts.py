@@ -91,3 +91,70 @@ class CorridorSearchResult(NamedTuple):
             "diagnostics": list(self.diagnostics),
             "hits": [h.as_dict() for h in self.hits],
         }
+
+
+class SegmentVerdict(NamedTuple):
+    """Per-leg no-fly verdict with the evidence NOTAMs listed for it in the receipt."""
+
+    segment_id: str
+    verdict: str  # "NO_FLY" | "CLEAR"
+    candidate_count: int
+    evidence_notam_ids: tuple[str, ...]
+    diagnostics: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "segment_id": self.segment_id,
+            "verdict": self.verdict,
+            "candidate_count": self.candidate_count,
+            "evidence_notam_ids": list(self.evidence_notam_ids),
+            "diagnostics": list(self.diagnostics),
+        }
+
+
+class EvidenceNotamEntry(NamedTuple):
+    """One NOTAM selected into the dispatch receipt, annotated with covered legs."""
+
+    rank: int
+    notam_id: str
+    covers_segments: tuple[str, ...]
+    selection_reason: str  # "SEGMENT_COVERAGE" | "RELEVANCE_FILL"
+    hit: RankedNotamHit
+
+    def as_dict(self) -> dict[str, Any]:
+        payload = self.hit.as_dict()
+        payload["segment_rank"] = self.hit.rank
+        payload["rank"] = self.rank
+        payload["covers_segments"] = list(self.covers_segments)
+        payload["selection_reason"] = self.selection_reason
+        return payload
+
+
+class SegmentedCorridorResult(NamedTuple):
+    """Receipt-bound retrieval outcome: per-leg verdicts plus budget-limited evidence selection."""
+
+    flight_plan_id: str
+    epoch_id: int
+    cache_signature: str
+    status_code: str  # "OK" | "EMPTY_RESULT" | "EVIDENCE_INCOMPLETE"
+    segment_verdicts: tuple[SegmentVerdict, ...]
+    segments_missing_evidence: tuple[str, ...]
+    evidence_budget: int
+    hits: tuple[EvidenceNotamEntry, ...]
+    logsumexp_z: float
+    diagnostics: tuple[str, ...]
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "flight_plan_id": self.flight_plan_id,
+            "epoch_id": self.epoch_id,
+            "cache_signature": self.cache_signature,
+            "status_code": self.status_code,
+            "hit_count": len(self.hits),
+            "evidence_budget": self.evidence_budget,
+            "segments_missing_evidence": list(self.segments_missing_evidence),
+            "segment_verdicts": [v.as_dict() for v in self.segment_verdicts],
+            "logsumexp_z": round(self.logsumexp_z, 6),
+            "diagnostics": list(self.diagnostics),
+            "hits": [h.as_dict() for h in self.hits],
+        }

@@ -23,6 +23,12 @@ class DispatchReceiptRecord(NamedTuple):
     hits: tuple[dict[str, Any], ...]
     diagnostics: tuple[str, ...]
     issued_utc: str
+    plan_version: int = 1
+    request_id: str = ""
+    segment_verdicts: tuple[dict[str, Any], ...] = ()
+    segments_missing_evidence: tuple[str, ...] = ()
+    evidence_budget: int = 0
+    idempotent_replay: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -41,6 +47,12 @@ class DispatchReceiptRecord(NamedTuple):
             "hits": list(self.hits),
             "diagnostics": list(self.diagnostics),
             "issued_utc": self.issued_utc,
+            "plan_version": self.plan_version,
+            "request_id": self.request_id,
+            "segment_verdicts": list(self.segment_verdicts),
+            "segments_missing_evidence": list(self.segments_missing_evidence),
+            "evidence_budget": self.evidence_budget,
+            "idempotent_replay": self.idempotent_replay,
         }
 
 

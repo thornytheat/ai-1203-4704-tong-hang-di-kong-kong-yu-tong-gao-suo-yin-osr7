@@ -1,0 +1,62 @@
+[
+  {
+    "flight_plan_id": "FP-GA-SEG-901",
+    "dispatcher": "DSP-ZHANG",
+    "plan_version": 2,
+    "request_id": "REQ-20261203-0001",
+    "evidence_budget": 2,
+    "keywords": "无人机 限飞 禁飞",
+    "segments": [
+      {
+        "segment_id": "LEG-1",
+        "corridor_grids": ["G31N-121E-L01"],
+        "cruise_min_m": 100,
+        "cruise_max_m": 500,
+        "window_start": "2026-12-03T01:00:00Z",
+        "window_end": "2026-12-03T03:00:00Z"
+      },
+      {
+        "segment_id": "LEG-2",
+        "corridor_grids": ["G31N-121E-L02"],
+        "cruise_min_m": 100,
+        "cruise_max_m": 500,
+        "window_start": "2026-12-03T02:00:00Z",
+        "window_end": "2026-12-03T04:00:00Z"
+      },
+      {
+        "segment_id": "LEG-3",
+        "corridor_grids": ["G31N-120E-L01"],
+        "cruise_min_m": 100,
+        "cruise_max_m": 800,
+        "window_start": "2026-12-03T02:00:00Z",
+        "window_end": "2026-12-03T05:00:00Z",
+        "keywords": "太湖 禁飞"
+      }
+    ]
+  },
+  {
+    "flight_plan_id": "FP-GA-SEG-902",
+    "dispatcher": "DSP-LIN",
+    "plan_version": 1,
+    "request_id": "REQ-20261203-0002",
+    "evidence_budget": 1,
+    "segments": [
+      {
+        "segment_id": "LEG-1",
+        "corridor_grids": ["G31N-121E-L03"],
+        "cruise_min_m": 200,
+        "cruise_max_m": 1200,
+        "window_start": "2026-12-03T04:30:00Z",
+        "window_end": "2026-12-03T05:30:00Z"
+      },
+      {
+        "segment_id": "LEG-2",
+        "corridor_grids": ["G31N-120E-L01"],
+        "cruise_min_m": 100,
+        "cruise_max_m": 800,
+        "window_start": "2026-12-03T01:00:00Z",
+        "window_end": "2026-12-03T03:00:00Z"
+      }
+    ]
+  }
+]

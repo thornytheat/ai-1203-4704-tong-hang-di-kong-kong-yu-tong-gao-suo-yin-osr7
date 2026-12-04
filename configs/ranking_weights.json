@@ -7,5 +7,6 @@
   },
   "softmax_scale": 3.2,
   "exposure_decay": 0.88,
-  "default_top_n": 10
+  "default_top_n": 10,
+  "default_evidence_budget": 6
 }

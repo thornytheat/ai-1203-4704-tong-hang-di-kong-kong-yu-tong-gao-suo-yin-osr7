@@ -3,7 +3,10 @@
 from .contracts import (
     CorridorSearchMetrics,
     CorridorSearchResult,
+    EvidenceNotamEntry,
     RankedNotamHit,
+    SegmentVerdict,
+    SegmentedCorridorResult,
 )
 from .service import (
     CorridorSearcher,
@@ -16,7 +19,10 @@ __all__ = [
     "CorridorSearchMetrics",
     "CorridorSearchResult",
     "CorridorSearcher",
+    "EvidenceNotamEntry",
     "RankedNotamHit",
+    "SegmentVerdict",
+    "SegmentedCorridorResult",
     "evaluate_retrieval_metrics_safe",
     "logsumexp_stable",
     "softmax_stable",

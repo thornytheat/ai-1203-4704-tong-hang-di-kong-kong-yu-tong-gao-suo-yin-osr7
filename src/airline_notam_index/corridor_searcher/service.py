@@ -10,7 +10,10 @@ from ..window_validity_eval.contracts import FlightCorridorQuery, WindowOverlapM
 from .contracts import (
     CorridorSearchMetrics,
     CorridorSearchResult,
+    EvidenceNotamEntry,
     RankedNotamHit,
+    SegmentVerdict,
+    SegmentedCorridorResult,
 )
 
 
@@ -296,4 +299,127 @@ class CorridorSearcher:
             hits=tuple(ranked_hits),
             logsumexp_z=lse_z,
             diagnostics=(),
+        )
+
+    def select_segment_evidence(
+        self,
+        query: FlightCorridorQuery,
+        per_segment_results: Sequence[tuple[str, CorridorSearchResult]],
+        evidence_budget: int,
+    ) -> SegmentedCorridorResult:
+        """Decide which NOTAMs enter the receipt under the duty desk's check budget.
+
+        Every NO_FLY leg must receive at least one listed evidence NOTAM before
+        remaining budget is spent on global relevance. NOTAMs shared across legs
+        cover all of them with a single budget slot. When the budget cannot list
+        evidence for every NO_FLY leg, the uncovered legs are flagged in
+        ``segments_missing_evidence`` and the status becomes EVIDENCE_INCOMPLETE —
+        never EMPTY_RESULT — so an under-listed receipt is never read as "no restriction".
+        """
+        budget = max(0, int(evidence_budget))
+        epoch_id = per_segment_results[0][1].epoch_id if per_segment_results else 0
+        cache_signature = per_segment_results[0][1].cache_signature if per_segment_results else ""
+
+        candidates: dict[str, dict[str, Any]] = {}
+        for seg_id, res in per_segment_results:
+            for hit in res.hits:
+                entry = candidates.get(hit.notam_id)
+                if entry is None:
+                    entry = {"covers": set(), "best_fused": float("-inf"), "best_hit": None}
+                    candidates[hit.notam_id] = entry
+                entry["covers"].add(seg_id)
+                if hit.fused_rank_score > entry["best_fused"]:
+                    entry["best_fused"] = hit.fused_rank_score
+                    entry["best_hit"] = hit
+
+        uncovered = {seg_id for seg_id, res in per_segment_results if res.hits}
+        selected: list[str] = []
+        selected_set: set[str] = set()
+        reasons: dict[str, str] = {}
+
+        # Phase 1: greedy set cover — each pick maximizes newly covered NO_FLY legs.
+        while uncovered and len(selected) < budget:
+            best_nid = ""
+            best_key: tuple[int, float] = (0, float("-inf"))
+            for nid in sorted(candidates):
+                if nid in selected_set:
+                    continue
+                new_covers = len(candidates[nid]["covers"] & uncovered)
+                key = (new_covers, candidates[nid]["best_fused"])
+                if new_covers > 0 and key > best_key:
+                    best_key = key
+                    best_nid = nid
+            if not best_nid:
+                break
+            selected.append(best_nid)
+            selected_set.add(best_nid)
+            reasons[best_nid] = "SEGMENT_COVERAGE"
+            uncovered -= candidates[best_nid]["covers"]
+
+        # Phase 2: spend leftover budget on the most urgent remaining NOTAMs.
+        if len(selected) < budget:
+            remaining = [nid for nid in candidates if nid not in selected_set]
+            remaining.sort(key=lambda nid: (-candidates[nid]["best_fused"], nid))
+            for nid in remaining[: budget - len(selected)]:
+                selected.append(nid)
+                selected_set.add(nid)
+                reasons[nid] = "RELEVANCE_FILL"
+
+        missing = tuple(sorted(uncovered))
+        evidence_hits = tuple(
+            EvidenceNotamEntry(
+                rank=idx,
+                notam_id=nid,
+                covers_segments=tuple(sorted(candidates[nid]["covers"])),
+                selection_reason=reasons[nid],
+                hit=candidates[nid]["best_hit"],
+            )
+            for idx, nid in enumerate(selected, start=1)
+        )
+
+        verdicts = tuple(
+            SegmentVerdict(
+                segment_id=seg_id,
+                verdict="NO_FLY" if res.hits else "CLEAR",
+                candidate_count=len(res.hits),
+                evidence_notam_ids=tuple(
+                    nid for nid in selected if seg_id in candidates[nid]["covers"]
+                ),
+                diagnostics=res.diagnostics,
+            )
+            for seg_id, res in per_segment_results
+        )
+
+        if not any(res.hits for _, res in per_segment_results):
+            status_code = "EMPTY_RESULT"
+            merged: list[str] = []
+            for _, res in per_segment_results:
+                for diag in res.diagnostics:
+                    if diag not in merged:
+                        merged.append(diag)
+            diagnostics = tuple(merged) or ("NO_TEMPORALLY_ACTIVE_NOTAM",)
+        elif missing:
+            status_code = "EVIDENCE_INCOMPLETE"
+            diagnostics = ("EVIDENCE_BUDGET_EXHAUSTED",)
+        else:
+            status_code = "OK"
+            diagnostics = ()
+
+        lse_z = logsumexp_stable(
+            [candidates[nid]["best_hit"].urgency_logit for nid in selected]
+        )
+        if not selected:
+            lse_z = 0.0
+
+        return SegmentedCorridorResult(
+            flight_plan_id=query.flight_plan_id,
+            epoch_id=epoch_id,
+            cache_signature=cache_signature,
+            status_code=status_code,
+            segment_verdicts=verdicts,
+            segments_missing_evidence=missing,
+            evidence_budget=budget,
+            hits=evidence_hits,
+            logsumexp_z=lse_z,
+            diagnostics=diagnostics,
         )

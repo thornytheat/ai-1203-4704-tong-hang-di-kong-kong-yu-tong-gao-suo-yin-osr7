@@ -11,6 +11,8 @@
 - **增量倒排分段与摘要绑定缓存**：编译空域网格、关键词与高度层倒排分段及墓碑集合；缓存签名绑定世代号、快照摘要、配置指纹与高度分桶步长，世代切换或配置更新立即失效旧缓存，并校验世代父链无环。
 - **无损撤单回滚**：撤销问题批次或回退到历史世代时不涂改旧数据，而是校验历史快照哈希后生成单调递增的新回滚世代。
 - **批不变有效窗判定与稳定多路航路检索**：单航线与多航线拼批评估完全隔离；融合空间网格邻近、报文词项与高度层重叠三路异构分（RRF + 秩分位数 + 位置倾向纠偏），使用减极值稳定的 `logsumexp_stable` / `softmax_stable` 计算紧迫概率，并对空命中和零正样本查询返回显式安全状态码。
+- **航段化签派回执与计划版本单调登记**：按航段给出禁飞判定并写入同一份签派回执；`flight_plan_registry` 单调登记航路版本，航段改派后迟到的旧版记录即使命中通告也拒绝签成现行回执（HTTP 409）；同一版请求凭 `request_id` 幂等重试，返回首次回执不重复落账。
+- **值班证据预算与航段覆盖选择**：值班席核对条数受 `evidence_budget` 限制时，检索侧先为每个禁飞航段集合覆盖至少一条依据通告（一条通告可同时说明多个航段且只占一席），剩余名额按相关度补；列不全时标出 `segments_missing_evidence` 并置 `EVIDENCE_INCOMPLETE`，绝不报成无禁飞。
 - **签派回执账本与原子归档**：将每次检索的生效世代、撤单回滚来源和命中清单写入 SQLite WAL，支持原子临时文件替换导出带 SHA-256 校验的 JSON 归档。
 
 ## 快速启动
@@ -26,6 +28,12 @@ PYTHONPATH=src python3 -m unittest discover -s tests -p "test_*.py" -v
 ```bash
 # 按航线计划查询当前生效世代的低空通告
 PYTHONPATH=src python3 -m airline_notam_index.console_entry search --plan-file sample_data/dispatch_flight_plans.json
+
+# 按航段化计划查询：逐段禁飞判定 + 预算内证据选择（含 EVIDENCE_INCOMPLETE 样例）
+PYTHONPATH=src python3 -m airline_notam_index.console_entry search --plan-file sample_data/dispatch_segmented_plans.json
+
+# 航段改派：单调推进航路版本（旧版查询随后将被 409 拒绝）
+PYTHONPATH=src python3 -m airline_notam_index.console_entry reassign --plan-id FP-GA-SEG-901 --version 3 --issuer ops_chief
 
 # 发布增量通告批次（新增临时禁飞区 + 撤销既有通告）
 PYTHONPATH=src python3 -m airline_notam_index.console_entry publish --batch-file sample_data/notam_delta_batch.json
